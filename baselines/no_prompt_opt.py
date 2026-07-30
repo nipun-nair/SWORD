@@ -53,9 +53,6 @@ class NoPromptOptBaseline:
                 if len(names) >= 2:
                     s, t = random.sample(names, 2)
                     topo.add_edge(s, t)
-            # Guarantee task_input flows entry→exit, same as SWORD's own
-            # initialization — otherwise this baseline scores worse for
-            # structural reasons unrelated to prompt optimization.
             topo.ensure_data_flow()
             population.append(topo)
 
