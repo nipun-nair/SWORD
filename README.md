@@ -111,12 +111,3 @@ python main.py \
 | `--model` | OpenAI model used by all agents |
 
 For a long-running job, wrap this command in your own job scheduler (e.g. Slurm) script — this repo doesn't include one, since job scripts tend to carry cluster-account and credential details that shouldn't be committed.
-
-### Output
-
-Each run writes to `--output-dir` (default `./results`):
-
-- `results.json` — per-method scores and full optimization history
-- `report.txt` — human-readable summary
-- `results_summary.csv` — spreadsheet table
-- `*_results.png` — optimization curves and comparison bar charts
