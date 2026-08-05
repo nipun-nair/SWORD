@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import csv
 import os
-from typing import Any, Dict, List
+import statistics
+from typing import Any, Dict, List, Tuple
 
 try:
     import matplotlib
@@ -21,6 +22,12 @@ try:
     HAS_MPL = True
 except ImportError:
     HAS_MPL = False
+
+try:
+    from scipy import stats as _scipy_stats
+    HAS_SCIPY = True
+except ImportError:
+    HAS_SCIPY = False
 
 
 # ─── metric metadata ──────────────────────────────────────────────────────────
@@ -120,6 +127,96 @@ def print_comparison_table(results: List[Dict], task_name: str) -> None:
                 print(f"║    {method:<20} {sec_str:<52}║")
 
     print(f"╚{'═'*78}╝")
+
+
+# ─── ablation summary: mean ± std + significance tests ────────────────────────
+
+def _agg_by_method(results: List[Dict]) -> Dict[str, List[Tuple[int, float]]]:
+    """method -> [(run_number, test_primary_metric), ...] sorted by run_number."""
+    by_method: Dict[str, List[Tuple[int, float]]] = {}
+    for r in results:
+        by_method.setdefault(r.get("method", "?"), []).append(
+            (r.get("run_number", 0), r.get("test_primary_metric", 0.0))
+        )
+    for method in by_method:
+        by_method[method].sort(key=lambda x: x[0])
+    return by_method
+
+
+def print_stats_table(all_results: Dict[str, List[Dict]]) -> str:
+    """
+    Paper-style ablation table computed from real per-run results: mean ± std
+    of the actual primary metric per method per task, plus paired significance
+    tests (t, p, Cohen's d) of every other method vs SWORD. No approximation —
+    every value comes directly from the runs that were actually executed.
+
+    Prints the table and also returns it as a string (so callers can write it
+    to a file alongside printing it).
+    """
+    lines = ["\n" + "=" * 78, "ABLATION SUMMARY (mean ± std, from real per-run results)", "=" * 78]
+
+    for task, results in all_results.items():
+        meta  = _METRIC_META.get(task, {"primary": "Score", "lower_better": False})
+        pname, lb = meta["primary"], meta["lower_better"]
+        by_method = _agg_by_method(results)
+
+        lines.append(f"\n{task}  ({pname}, {'lower=better' if lb else 'higher=better'})")
+        lines.append("-" * 60)
+        for method in METHODS:
+            if method not in by_method:
+                continue
+            vals = [v for _, v in by_method[method]]
+            n    = len(vals)
+            mean = statistics.fmean(vals)
+            std  = statistics.stdev(vals) if n > 1 else 0.0
+            lines.append(f"  {method:<16} {mean:.4f} ± {std:.4f}   (n={n})")
+
+        if "SWORD" not in by_method:
+            continue
+        sword_vals = [v for _, v in by_method["SWORD"]]
+        if len(sword_vals) < 2:
+            lines.append("\n  vs SWORD: need >=2 SWORD runs for significance tests")
+            continue
+
+        lines.append("\n  vs SWORD:")
+        for method in METHODS:
+            if method == "SWORD" or method not in by_method:
+                continue
+            other_vals = [v for _, v in by_method[method]]
+            if not HAS_SCIPY:
+                lines.append(f"    {method:<16} scipy not installed — skipping")
+                continue
+            if len(other_vals) < 2:
+                lines.append(f"    {method:<16} insufficient runs (n<2) for a significance test")
+                continue
+
+            if len(other_vals) == len(sword_vals):
+                t, p = _scipy_stats.ttest_rel(sword_vals, other_vals)
+                diff = [s - o for s, o in zip(sword_vals, other_vals)]
+                diff_std = statistics.stdev(diff) if len(diff) > 1 else 0.0
+                d = (statistics.fmean(diff) / diff_std) if diff_std else float("nan")
+                kind = "paired"
+            else:
+                t, p = _scipy_stats.ttest_ind(sword_vals, other_vals)
+                n1, n2 = len(sword_vals), len(other_vals)
+                s1 = statistics.stdev(sword_vals)
+                s2 = statistics.stdev(other_vals)
+                pooled = (((n1 - 1) * s1 ** 2 + (n2 - 1) * s2 ** 2) / (n1 + n2 - 2)) ** 0.5
+                d = ((statistics.fmean(sword_vals) - statistics.fmean(other_vals)) / pooled
+                     ) if pooled else float("nan")
+                kind = f"unpaired, run counts differ ({n1} vs {n2})"
+
+            better = (statistics.fmean(sword_vals) < statistics.fmean(other_vals)) if lb \
+                     else (statistics.fmean(sword_vals) > statistics.fmean(other_vals))
+            lines.append(
+                f"    {method:<16} t={t:.3f}  p={p:.4f}  d={abs(d):.2f}  "
+                f"({'better' if better else 'worse'}, {kind})"
+            )
+
+    lines.append("\n" + "=" * 78)
+    text = "\n".join(lines)
+    print(text)
+    return text
 
 
 # ─── matplotlib plots ─────────────────────────────────────────────────────────
@@ -263,6 +360,8 @@ def export_csv(all_results: Dict[str, List[Dict]], output_path: str) -> None:
             row = {
                 "task":               task,
                 "method":             r.get("method", ""),
+                "run_number":         r.get("run_number", ""),
+                "seed":               r.get("seed", ""),
                 "train_score":        r.get("train_score", ""),
                 "test_primary_metric":r.get("test_primary_metric", ""),
                 "primary_metric_name":r.get("primary_metric_name", ""),

@@ -1,7 +1,10 @@
 """
 SWORD Experiment Runner
 
-Runs all four methods on every task and reports real task-specific metrics.
+Runs the selected method(s) on a task and reports real task-specific metrics.
+Each individual run (one method, one repeat) writes its own artifacts under
+<output_dir>/<task>/<method>/run_<N>/ — see _write_results_readme() below,
+or results/README.md after a run, for the exact schema.
 """
 from __future__ import annotations
 
@@ -9,6 +12,7 @@ import json
 import os
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
 from sword.core.sword import SWORD, SWORDConfig
@@ -24,6 +28,7 @@ from sword.baselines.no_prompt_opt import NoPromptOptBaseline
 from sword.baselines.sword_staged  import SWORDStagedBaseline
 from sword.experiments.results_presenter import (
     print_comparison_table,
+    print_stats_table,
     plot_results,
     plot_all_tasks_summary,
     export_csv,
@@ -44,6 +49,17 @@ class ExperimentResult:
     secondary_metrics:    Dict[str, Any]      = field(default_factory=dict)
     history:              List[Dict[str, Any]] = field(default_factory=list)
     metadata:             Dict[str, Any]      = field(default_factory=dict)
+    rep:                  int  = 0    # 0-indexed repeat number within this method/task
+    seed:                 Optional[int] = None  # random seed, where the method supports one
+
+
+# CLI-friendly name -> exact method name used everywhere else
+METHOD_ALIASES = {
+    "sword":          "SWORD",
+    "sword_staged":   "SWORD-Staged",
+    "prompt_only":    "Prompt-Only",
+    "topology_only":  "Topology-Only",
+}
 
 
 # ─── runner ───────────────────────────────────────────────────────────────────
@@ -56,6 +72,7 @@ class SWORDExperimentRunner:
         self.output_dir = output_dir
         os.makedirs(output_dir, exist_ok=True)
         self.results: List[ExperimentResult] = []
+        self._write_results_readme()
 
     # ── evaluation helpers ────────────────────────────────────────────────────
 
@@ -147,13 +164,14 @@ class SWORDExperimentRunner:
         results = []
         for rep in range(n_repeats):
             t0    = time.time()
+            seed  = 42 + rep + rep_offset
             sword = SWORD(self.llm, config=SWORDConfig(
                 max_total_iterations=sword_iterations,
                 topology_population_size=4,
                 topology_elite_size=2,
                 prompt_opt_frequency=1,
                 early_stop_patience=8,
-                random_seed=42 + rep + rep_offset,
+                random_seed=seed,
                 verbose=True,
             ))
             best_topo, best_prompts, opt_history = sword.optimize(
@@ -177,6 +195,7 @@ class SWORDExperimentRunner:
                 history=opt_history["history"],
                 metadata={"topology": best_topo.to_dict(),
                            "prompts": best_prompts, "elapsed_s": elapsed},
+                rep=rep, seed=seed,
             ))
         return results
 
@@ -209,6 +228,8 @@ class SWORDExperimentRunner:
                 test_score=test_score, test_scores=test_scores,
                 test_primary_metric=primary, primary_metric_name=pname,
                 secondary_metrics=secondary, history=opt_history["history"],
+                metadata={"elapsed_s": elapsed},
+                rep=rep, seed=None,  # PromptOnlyBaseline does not seed its randomness
             ))
         return results
 
@@ -236,6 +257,8 @@ class SWORDExperimentRunner:
                 test_score=test_score, test_scores=test_scores,
                 test_primary_metric=primary, primary_metric_name=pname,
                 secondary_metrics=secondary, history=opt_history["history"],
+                metadata={"elapsed_s": elapsed},
+                rep=rep, seed=None,  # NoPromptOptBaseline does not seed its randomness
             ))
         return results
 
@@ -248,14 +271,15 @@ class SWORDExperimentRunner:
         """
         results = []
         for rep in range(n_repeats):
-            t0       = time.time()
+            t0    = time.time()
+            seed  = 42 + rep + rep_offset
             baseline = SWORDStagedBaseline(
                 self.llm,
                 total_iterations=sword_iterations,
                 topo_fraction=0.6,          # 60% budget on topology, 40% on prompts
                 population_size=4,
                 elite_size=2,
-                random_seed=42 + rep + rep_offset,
+                random_seed=seed,
                 verbose=True,
             )
             best_topo, best_prompts, opt_history = baseline.optimize(
@@ -284,6 +308,7 @@ class SWORDExperimentRunner:
                     "topo_iterations": opt_history.get("topo_iterations"),
                     "prompt_iterations": opt_history.get("prompt_iterations"),
                 },
+                rep=rep, seed=seed,
             ))
         return results
 
@@ -292,19 +317,45 @@ class SWORDExperimentRunner:
         task: SWORDTask,
         n_repeats: int = 1,
         sword_iterations: int = 15,
+        methods: Optional[List[str]] = None,
     ) -> Dict[str, List[ExperimentResult]]:
         """
-        Run all four methods on one task IN PARALLEL using ThreadPoolExecutor.
-        SWORD, SWORD-Staged, Prompt-Only, and Topology-Only all fire at once.
+        Run the selected method(s) on one task IN PARALLEL using ThreadPoolExecutor.
+
+        Args:
+            methods: Which methods to run, as any mix of CLI-style names
+                ("sword", "sword_staged", "prompt_only", "topology_only") or
+                exact display names ("SWORD", "SWORD-Staged", ...).
+                None (default) runs all four.
         """
         train_inputs, train_gts = task.get_train_data()
         test_inputs,  test_gts  = task.get_test_data()
         evaluator               = task.get_evaluator()
 
+        # ── resolve which methods actually run ────────────────────────────────
+        all_runners = {
+            "SWORD":         self._run_sword,
+            "SWORD-Staged":  self._run_sword_staged,
+            "Prompt-Only":   self._run_prompt_only,
+            "Topology-Only": self._run_topo_only,
+        }
+        if methods is None:
+            selected = list(all_runners.keys())
+        else:
+            selected = []
+            for m in methods:
+                name = METHOD_ALIASES.get(m.lower().replace("-", "_"), m)
+                if name not in all_runners:
+                    raise ValueError(
+                        f"Unknown method '{m}'. Choose from: "
+                        f"{list(METHOD_ALIASES.keys())} or {list(all_runners.keys())}"
+                    )
+                selected.append(name)
+
         print(f"\n{'='*70}")
         print(f"  TASK: {task.name.upper()}")
         print(f"  {task.description}")
-        print(f"  Running all 4 methods IN PARALLEL")
+        print(f"  Running {len(selected)} method(s) IN PARALLEL: {', '.join(selected)}")
         print(f"{'='*70}")
 
         # Common args passed to every method runner
@@ -317,15 +368,9 @@ class SWORDExperimentRunner:
 
         from concurrent.futures import ThreadPoolExecutor, as_completed as _ac
 
-        # All 4 methods fire simultaneously
-        method_runners = {
-            "SWORD":         lambda: self._run_sword(**common),
-            "SWORD-Staged":  lambda: self._run_sword_staged(**common),
-            "Prompt-Only":   lambda: self._run_prompt_only(**common),
-            "Topology-Only": lambda: self._run_topo_only(**common),
-        }
+        method_runners = {name: (lambda fn=all_runners[name]: fn(**common)) for name in selected}
         task_results: List[ExperimentResult] = []
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=len(method_runners)) as pool:
             futs = {pool.submit(fn): name for name, fn in method_runners.items()}
             for fut in _ac(futs):
                 name = futs[fut]
@@ -335,6 +380,19 @@ class SWORDExperimentRunner:
                     print(f"  ✓ {name} finished ({len(results)} run(s))")
                 except Exception as exc:
                     print(f"  ✗ {name} failed: {exc}")
+
+        # ── per-run artifacts: results/<task>/<method>/run_<N>/ ────────────────
+        run_meta = {
+            "model":              getattr(self.llm.config, "model", None),
+            "n_train_requested":  getattr(task, "n_train", None),
+            "n_train_actual":     len(train_inputs),
+            "n_test_requested":   getattr(task, "n_test", None),
+            "n_test_actual":      len(test_inputs),
+            "iterations_requested": sword_iterations,
+            "timestamp":          datetime.now().isoformat(timespec="seconds"),
+        }
+        for r in task_results:
+            self._save_run_artifacts(task.name, r, run_meta)
 
         # ── per-task output ────────────────────────────────────────────────────
         result_dicts = [self._to_dict(r) for r in task_results]
@@ -347,12 +405,109 @@ class SWORDExperimentRunner:
         self.results.extend(task_results)
         return {task.name: task_results}
 
+    # ── per-run artifact writer ──────────────────────────────────────────────
+
+    def _save_run_artifacts(
+        self, task_name: str, r: ExperimentResult, run_meta: Dict[str, Any]
+    ) -> None:
+        """
+        Write one run's full record to results/<task>/<method>/run_<N>/:
+          run_config.json  — what was run (model, task, method, seed, n_train/test, timestamp)
+          history.json     — per-iteration training record, with a normalised
+                              "train_score" key regardless of which method produced it
+          test_metrics.json— final test-set metrics (real primary metric + proxy)
+          topology.json    — final agent/role/edge structure, if this method has one
+          prompts.json     — final per-agent system prompts, if this method has one
+        """
+        run_dir = os.path.join(self.output_dir, task_name, r.method, f"run_{r.rep + 1}")
+        os.makedirs(run_dir, exist_ok=True)
+
+        config = {
+            "task":         task_name,
+            "method":       r.method,
+            "run_number":   r.rep + 1,
+            "seed":         r.seed,
+            "elapsed_s":    r.metadata.get("elapsed_s"),
+            **run_meta,
+        }
+        with open(os.path.join(run_dir, "run_config.json"), "w") as f:
+            json.dump(config, f, indent=2)
+
+        history = []
+        for h in r.history:
+            entry = dict(h)
+            entry["train_score"] = h.get(
+                "train_score", h.get("best_score", h.get("score", h.get("score_after")))
+            )
+            history.append(entry)
+        with open(os.path.join(run_dir, "history.json"), "w") as f:
+            json.dump(history, f, indent=2)
+
+        test_metrics = {
+            "primary_metric_name":     r.primary_metric_name,
+            "test_primary_metric":     r.test_primary_metric,
+            "secondary_metrics":       r.secondary_metrics,
+            "test_score_proxy":        r.test_score,
+            "test_scores_per_example": r.test_scores,
+        }
+        with open(os.path.join(run_dir, "test_metrics.json"), "w") as f:
+            json.dump(test_metrics, f, indent=2)
+
+        if "topology" in r.metadata:
+            with open(os.path.join(run_dir, "topology.json"), "w") as f:
+                json.dump(r.metadata["topology"], f, indent=2)
+        if "prompts" in r.metadata:
+            with open(os.path.join(run_dir, "prompts.json"), "w") as f:
+                json.dump(r.metadata["prompts"], f, indent=2)
+
+    def _write_results_readme(self) -> None:
+        """Document the output layout once, up front, in the output directory."""
+        path = os.path.join(self.output_dir, "README.md")
+        content = """# SWORD results — output layout
+
+Each run (one method, one repeat) writes its own folder:
+
+    <task>/<method>/run_<N>/
+        run_config.json    - what was run: task, method, run_number, seed
+                              (null if this method doesn't seed its randomness),
+                              model, n_train/n_test (requested vs. actual),
+                              iterations_requested, elapsed_s, timestamp
+        history.json        - one entry per optimisation iteration, with a
+                              normalised "train_score" key alongside whatever
+                              raw fields that method records
+        test_metrics.json   - final test-set evaluation: primary_metric_name,
+                              test_primary_metric (the real MAE/RMSE/etc.),
+                              secondary_metrics, and the proxy test score
+        topology.json        - final agent/role/edge structure (SWORD, SWORD-Staged,
+                              Topology-Only only — Prompt-Only has a fixed topology)
+        prompts.json          - final per-agent system prompts (SWORD, SWORD-Staged only)
+
+<task> is "agent_society" or "mask_adoption".
+<method> is "SWORD", "SWORD-Staged", "Prompt-Only", or "Topology-Only".
+run_<N> is 1-indexed (run_1, run_2, ... up to --n-repeats).
+
+Combined, cross-run files (written by save_results(), after all tasks complete):
+    results.json         - every run's full ExperimentResult, flat list
+    report.txt            - human-readable per-task/per-method summary
+    results_summary.csv   - one row per run, includes run_number/seed columns
+    stats_summary.txt     - mean ± std per method per task (paper-style ablation
+                             table) plus paired t-test/Cohen's d of every method
+                             vs SWORD — computed from the real per-run results,
+                             not an approximation
+    <task>_results.png    - optimisation curves + final-metric bar chart
+    all_tasks_summary.png - cross-task comparison bar chart
+"""
+        with open(path, "w") as f:
+            f.write(content)
+
     # ── reporting ─────────────────────────────────────────────────────────────
 
     def _to_dict(self, r: ExperimentResult) -> Dict[str, Any]:
         return {
             "method":              r.method,
             "task":                r.task,
+            "run_number":          r.rep + 1,
+            "seed":                r.seed,
             "train_score":         r.train_score,
             "test_score":          r.test_score,
             "test_scores":         r.test_scores,
@@ -406,5 +561,13 @@ class SWORDExperimentRunner:
         except Exception as exc:
             print(f"  [CSV export skipped: {exc}]")
 
+        try:
+            stats_text = print_stats_table(all_dicts)
+            with open(os.path.join(self.output_dir, "stats_summary.txt"), "w") as f:
+                f.write(stats_text)
+        except Exception as exc:
+            print(f"  [Stats summary skipped: {exc}]")
+
         print(f"\nResults  → {path}")
         print(f"Report   → {os.path.join(self.output_dir, 'report.txt')}")
+        print(f"Stats    → {os.path.join(self.output_dir, 'stats_summary.txt')}")

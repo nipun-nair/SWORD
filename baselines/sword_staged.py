@@ -10,9 +10,10 @@ and staged approaches are structurally inadequate for this setting.
 from __future__ import annotations
 
 import math
+import random
 from typing import Any, Dict, List, Optional, Tuple
 
-from sword.core.sword import SWORD
+from sword.core.sword import SWORD, SWORDConfig
 from sword.core.topology import WorkflowTopology
 from sword.core.agents import AgentFactory
 from sword.core.evaluator import TaskEvaluator
@@ -53,7 +54,12 @@ class SWORDStagedBaseline:
         self.elite_size       = elite_size
         self.random_seed      = random_seed
         self.verbose          = verbose
-        self._sword = SWORD(self.llm)
+        if self.random_seed is not None:
+            random.seed(self.random_seed)
+        # Pass the same seed through explicitly — SWORD's own __init__ also
+        # seeds the global `random` module (defaulting to 42), which would
+        # otherwise silently override the seed set above on every rep.
+        self._sword = SWORD(self.llm, config=SWORDConfig(random_seed=self.random_seed))
         self.topo_iterations   = max(1, math.ceil(total_iterations * topo_fraction))
         self.prompt_iterations = max(1, total_iterations - self.topo_iterations)
 

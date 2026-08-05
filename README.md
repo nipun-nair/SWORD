@@ -57,6 +57,7 @@ sword/
 │   └── README.md             # Data-generation details
 ├── utils/llm.py                # LLM client wrapper (OpenAI)
 ├── main.py                     # CLI entry point for real experiments
+├── stat_test.py                 # Ablation table + significance tests from a results/ dir
 └── requirements.txt
 ```
 
@@ -66,7 +67,7 @@ sword/
 pip install -r requirements.txt
 ```
 
-Requires `openai`, `networkx`, `numpy`, `matplotlib`.
+Requires `openai`, `networkx`, `numpy`, `matplotlib`, `scipy`.
 
 ## Usage
 
@@ -81,7 +82,18 @@ python sword/main.py --task agent_society --data-dir sword/data_fitting
 python sword/main.py --task mask_adoption --data-dir sword/data_fitting
 ```
 
-Key flags (see `python main.py --help` for the full list): `--model`, `--n-train`, `--n-test`, `--n-repeats`, `--iterations`, `--temperature`, `--output-dir`.
+Key flags (see `python main.py --help` for the full list): `--method`, `--model`, `--n-train`, `--n-test`, `--n-repeats`, `--iterations`, `--temperature`, `--output-dir`.
+
+### Running a single method
+
+Use `--method` to run just one method instead of all four — no need to comment anything out:
+
+```bash
+python main.py --task mask_adoption --data-dir ./data_fitting --method sword
+python main.py --task mask_adoption --data-dir ./data_fitting --method sword_staged
+python main.py --task mask_adoption --data-dir ./data_fitting --method prompt_only
+python main.py --task mask_adoption --data-dir ./data_fitting --method topology_only
+```
 
 ### Running the full experiment
 
@@ -92,22 +104,35 @@ export OPENAI_API_KEY=your_key
 
 python main.py \
   --task all_real \
+  --method all \
   --data-dir ./data_fitting \
   --n-train 30 \
   --n-test 100 \
   --iterations 5 \
-  --n-repeats 3 \
+  --n-repeats 10 \
   --model gpt-5.4-mini-2026-03-17
 ```
 
 | Flag | Meaning |
 |---|---|
 | `--task all_real` | Run every real task included in this repo (`agent_society` + `mask_adoption`) |
+| `--method` | `all` (default) or one of `sword` / `sword_staged` / `prompt_only` / `topology_only` |
 | `--data-dir` | Path to the `data_fitting/` directory |
-| `--n-train` | Number of training examples per task used during optimization |
-| `--n-test` | Number of held-out examples per task used for final evaluation |
+| `--n-train` | Training examples per task (default 30). For `mask_adoption` this is capped at 30 — only 30 train days (0–29) exist |
+| `--n-test` | Test examples per task (default 100). For `mask_adoption` this is capped at 10 — only 10 test days (30–39) exist |
 | `--iterations` | Number of SWORD optimization iterations |
-| `--n-repeats` | Number of repeated runs per method, for variance estimation across seeds |
+| `--n-repeats` | Number of repeated runs per method (default 10), for variance estimation across seeds |
 | `--model` | OpenAI model used by all agents |
 
 For a long-running job, wrap this command in your own job scheduler (e.g. Slurm) script — this repo doesn't include one, since job scripts tend to carry cluster-account and credential details that shouldn't be committed.
+
+### Output
+
+Each run writes to `--output-dir` (default `./results`), one folder per method per repeat: `<task>/<method>/run_<N>/` containing `run_config.json`, `history.json`, `test_metrics.json`, and (where applicable) `topology.json`/`prompts.json`. A `results/README.md` documenting the exact schema is written automatically the first time you run anything. After all tasks finish, combined files are written too: `results.json`, `report.txt`, `results_summary.csv`, and `stats_summary.txt` (a paper-style mean ± std ablation table with paired significance tests vs SWORD, computed from the real per-run results).
+
+To regenerate that ablation table later, or point it at a different results folder:
+
+```bash
+python stat_test.py --results-dir ./results
+python stat_test.py --results-dir ./results --task mask_adoption
+```

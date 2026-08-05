@@ -37,6 +37,11 @@ def main():
         ],
         help="Which task(s) to run  (default: all_real)",
     )
+    p.add_argument(
+        "--method", default="all",
+        choices=["all", "sword", "sword_staged", "prompt_only", "topology_only"],
+        help="Which method(s) to run  (default: all four)",
+    )
     p.add_argument("--api-key",    default=None,
                    help="OpenAI API key (or set OPENAI_API_KEY env var)")
     p.add_argument("--model",      default="gpt-5.4-mini-2026-03-17",
@@ -46,11 +51,13 @@ def main():
     p.add_argument("--output-dir", default="./results",
                    help="Where to write results, plots, CSV  (default: ./results)")
     p.add_argument("--n-train",    type=int, default=30,
-                   help="Training examples per task for optimisation  (default: 30)")
+                   help="Training examples per task for optimisation  (default: 30). "
+                        "For mask_adoption this is capped at 30 (only 30 train days exist).")
     p.add_argument("--n-test",     type=int, default=100,
-                   help="Test examples per task for final evaluation  (default: 100)")
-    p.add_argument("--n-repeats",  type=int, default=3,
-                   help="Repeat runs per method for variance estimation  (default: 3)")
+                   help="Test examples per task for final evaluation  (default: 100). "
+                        "For mask_adoption this is capped at 10 (only 10 test days exist).")
+    p.add_argument("--n-repeats",  type=int, default=10,
+                   help="Repeat runs per method for variance estimation  (default: 10)")
     p.add_argument("--iterations", type=int, default=5,
                    help="SWORD optimisation iterations  (default: 5)")
     p.add_argument("--temperature",type=float, default=1.0,
@@ -78,11 +85,13 @@ def main():
     print(f"  iterations  : {args.iterations}")
     print(f"  n_train/test: {args.n_train} / {args.n_test}")
     print(f"  n_repeats   : {args.n_repeats}")
+    print(f"  method(s)   : {args.method}")
 
-  
     # --task all_real runs both tasks below; each branch is independent.
     RUN_AS = args.task in ("all_real", "agent_society")
     RUN_MA = args.task in ("all_real", "mask_adoption")
+
+    methods = None if args.method == "all" else [args.method]
 
     tasks = []
 
@@ -97,7 +106,9 @@ def main():
         from sword.tasks.mask_adoption import MaskAdoptionTask
         tasks.append(MaskAdoptionTask(
             llm, data_dir=args.data_dir,
-            n_train=args.n_train, n_test=args.n_test,
+            # Only 30 train days (0-29) and 10 test days (30-39) exist for
+            # this task — cap regardless of what was requested.
+            n_train=min(args.n_train, 30), n_test=min(args.n_test, 10),
         ))
 
     # Sanity-check: confirm what will actually run
@@ -121,6 +132,7 @@ def main():
                 task,
                 n_repeats=args.n_repeats,
                 sword_iterations=args.iterations,
+                methods=methods,
             ): task.name
             for task in tasks
         }
