@@ -203,7 +203,7 @@ class SWORDExperimentRunner:
                 history=opt_history["history"],
                 metadata={"topology": best_topo.to_dict(),
                            "prompts": best_prompts, "elapsed_s": elapsed},
-                rep=rep, seed=seed,
+                rep=rep + rep_offset, seed=seed,
             ))
         return results
 
@@ -237,7 +237,7 @@ class SWORDExperimentRunner:
                 test_primary_metric=primary, primary_metric_name=pname,
                 secondary_metrics=secondary, history=opt_history["history"],
                 metadata={"elapsed_s": elapsed},
-                rep=rep, seed=None,  # PromptOnlyBaseline does not seed its randomness
+                rep=rep + rep_offset, seed=None,  # PromptOnlyBaseline does not seed its randomness
             ))
         return results
 
@@ -266,7 +266,7 @@ class SWORDExperimentRunner:
                 test_primary_metric=primary, primary_metric_name=pname,
                 secondary_metrics=secondary, history=opt_history["history"],
                 metadata={"elapsed_s": elapsed},
-                rep=rep, seed=None,  # NoPromptOptBaseline does not seed its randomness
+                rep=rep + rep_offset, seed=None,  # NoPromptOptBaseline does not seed its randomness
             ))
         return results
 
@@ -316,9 +316,27 @@ class SWORDExperimentRunner:
                     "topo_iterations": opt_history.get("topo_iterations"),
                     "prompt_iterations": opt_history.get("prompt_iterations"),
                 },
-                rep=rep, seed=seed,
+                rep=rep + rep_offset, seed=seed,
             ))
         return results
+
+    def _detect_rep_offset(self, task_name: str, methods: List[str]) -> int:
+        """
+        Find the highest existing run_<N> folder across the given methods for
+        this task, so a fresh submission continues the numbering (run_5, run_6,
+        ...) instead of overwriting run_1 onward. Returns 0 if none exist yet.
+        """
+        import re
+        max_run = 0
+        for method in methods:
+            method_dir = os.path.join(self.output_dir, task_name, method)
+            if not os.path.isdir(method_dir):
+                continue
+            for entry in os.listdir(method_dir):
+                m = re.fullmatch(r"run_(\d+)", entry)
+                if m:
+                    max_run = max(max_run, int(m.group(1)))
+        return max_run
 
     def run_task_experiments(
         self,
@@ -366,12 +384,20 @@ class SWORDExperimentRunner:
         print(f"  Running {len(selected)} method(s) IN PARALLEL: {', '.join(selected)}")
         print(f"{'='*70}")
 
+        # Continue numbering from any existing run_<N> folders (across a prior
+        # sbatch submission) instead of restarting at run_1 and colliding.
+        rep_offset = self._detect_rep_offset(task.name, selected)
+        if rep_offset:
+            print(f"  Continuing from existing run_1..run_{rep_offset} — "
+                  f"new runs will be run_{rep_offset + 1}..run_{rep_offset + n_repeats}")
+
         # Common args passed to every method runner
         common = dict(
             task=task, evaluator=evaluator,
             train_inputs=train_inputs, train_gts=train_gts,
             test_inputs=test_inputs,   test_gts=test_gts,
             n_repeats=n_repeats, sword_iterations=sword_iterations,
+            rep_offset=rep_offset,
         )
 
         from concurrent.futures import ThreadPoolExecutor, as_completed as _ac
