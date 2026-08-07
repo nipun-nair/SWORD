@@ -123,12 +123,13 @@ python main.py \
 | `--iterations` | Number of SWORD optimization iterations |
 | `--n-repeats` | Number of repeated runs per method (default 10), for variance estimation across seeds |
 | `--model` | OpenAI model used by all agents |
+| `--job-id` | Namespaces every output filename as `..._job<id>`, so concurrent runs writing to the same `--output-dir` never collide (default: `$SLURM_JOB_ID` under sbatch, else a timestamp) |
 
 For a long-running job, wrap this command in your own job scheduler (e.g. Slurm) script — this repo doesn't include one, since job scripts tend to carry cluster-account and credential details that shouldn't be committed.
 
 ### Output
 
-Each run writes to `--output-dir` (default `./results`), one folder per method per repeat: `<task>/<method>/run_<N>/` containing `run_config.json`, `history.json`, `test_metrics.json`, and (where applicable) `topology.json`/`prompts.json`. A `results/README.md` documenting the exact schema is written automatically the first time you run anything. After all tasks finish, combined files are written too: `results.json`, `report.txt`, `results_summary.csv`, and `stats_summary.txt` (a paper-style mean ± std ablation table with paired significance tests vs SWORD, computed from the real per-run results).
+Each run writes to `--output-dir` (default `./results`), one folder per method per repeat: `<task>/<method>/run_<N>/`. This folder layout never changes between runs — instead, every filename inside is suffixed with `_job<id>` (the SLURM job ID, or a timestamp when run outside SLURM), so that two separate `sbatch` submissions writing to the same `--output-dir` never overwrite each other's files. Each run folder contains `run_config_job<id>.json`, `history_job<id>.json`, `test_metrics_job<id>.json`, and (where applicable) `topology_job<id>.json`/`prompts_job<id>.json`. A `results/README.md` documenting the exact schema is written automatically the first time you run anything. After all tasks finish, combined files are written too, with the same `_job<id>` suffix: `results_job<id>.json`, `report_job<id>.txt`, `results_summary_job<id>.csv`, and `stats_summary_job<id>.txt` (a paper-style mean ± std ablation table with paired significance tests vs SWORD, computed from the real per-run results).
 
 To regenerate that ablation table later, or point it at a different results folder:
 

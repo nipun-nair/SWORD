@@ -221,7 +221,8 @@ def print_stats_table(all_results: Dict[str, List[Dict]]) -> str:
 
 # ─── matplotlib plots ─────────────────────────────────────────────────────────
 
-def plot_results(results: List[Dict], task_name: str, output_dir: str) -> None:
+def plot_results(results: List[Dict], task_name: str, output_dir: str,
+                  filename_suffix: str = "") -> None:
     """Generate and save bar chart + optimization curves for one task."""
     if not HAS_MPL:
         print("[ResultsPresenter] matplotlib not installed. Skipping plots.")
@@ -305,14 +306,15 @@ def plot_results(results: List[Dict], task_name: str, output_dir: str) -> None:
     ax2.set_ylim(rng[0], rng[1] * 1.15)
 
     os.makedirs(output_dir, exist_ok=True)
-    out = os.path.join(output_dir, f"{task_name}_results.png")
+    out = os.path.join(output_dir, f"{task_name}_results{filename_suffix}.png")
     plt.tight_layout()
     plt.savefig(out, dpi=150, bbox_inches="tight")
     plt.close(fig)
     print(f"  [Plot] Saved: {out}")
 
 
-def plot_all_tasks_summary(all_results: Dict[str, List[Dict]], output_dir: str) -> None:
+def plot_all_tasks_summary(all_results: Dict[str, List[Dict]], output_dir: str,
+                            filename_suffix: str = "") -> None:
     """Multi-task summary bar chart."""
     if not HAS_MPL:
         return
@@ -343,7 +345,7 @@ def plot_all_tasks_summary(all_results: Dict[str, List[Dict]], output_dir: str) 
     ax.grid(True, alpha=0.3, axis="y")
     plt.tight_layout()
     os.makedirs(output_dir, exist_ok=True)
-    out = os.path.join(output_dir, "all_tasks_summary.png")
+    out = os.path.join(output_dir, f"all_tasks_summary{filename_suffix}.png")
     plt.savefig(out, dpi=150, bbox_inches="tight")
     plt.close(fig)
     print(f"  [Plot] Saved: {out}")

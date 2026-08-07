@@ -2,9 +2,12 @@
 SWORD Experiment Runner
 
 Runs the selected method(s) on a task and reports real task-specific metrics.
-Each individual run (one method, one repeat) writes its own artifacts under
-<output_dir>/<task>/<method>/run_<N>/ — see _write_results_readme() below,
-or results/README.md after a run, for the exact schema.
+The <output_dir>/<task>/<method>/run_<N>/ folder layout never changes between
+runs, so that separate `sbatch` submissions writing to the same --output-dir
+don't collide, every filename inside is suffixed with "_job<job_id>" (the
+SLURM job ID, or a timestamp when run outside SLURM) — see
+_write_results_readme() below, or <output_dir>/README.md after a run, for
+the exact schema.
 """
 from __future__ import annotations
 
@@ -67,9 +70,14 @@ METHOD_ALIASES = {
 class SWORDExperimentRunner:
     """Runs all methods on all tasks, emitting tables, plots, and CSVs."""
 
-    def __init__(self, llm_client: LLMClient, output_dir: str = "./results"):
+    def __init__(self, llm_client: LLMClient, output_dir: str = "./results",
+                 job_id: Optional[str] = None):
         self.llm        = llm_client
         self.output_dir = output_dir
+        # SLURM_JOB_ID is auto-set by sbatch and inherited by this process;
+        # fall back to a timestamp so filenames still stay unique when run
+        # directly (no SLURM), rather than colliding on a fixed default.
+        self.job_id = job_id or os.environ.get("SLURM_JOB_ID") or datetime.now().strftime("%Y%m%d%H%M%S")
         os.makedirs(output_dir, exist_ok=True)
         self.results: List[ExperimentResult] = []
         self._write_results_readme()
@@ -398,7 +406,8 @@ class SWORDExperimentRunner:
         result_dicts = [self._to_dict(r) for r in task_results]
         print_comparison_table(result_dicts, task.name)
         try:
-            plot_results(result_dicts, task.name, self.output_dir)
+            plot_results(result_dicts, task.name, self.output_dir,
+                         filename_suffix=f"_job{self.job_id}")
         except Exception as exc:
             print(f"  [Plot skipped: {exc}]")
 
@@ -411,26 +420,31 @@ class SWORDExperimentRunner:
         self, task_name: str, r: ExperimentResult, run_meta: Dict[str, Any]
     ) -> None:
         """
-        Write one run's full record to results/<task>/<method>/run_<N>/:
-          run_config.json  — what was run (model, task, method, seed, n_train/test, timestamp)
-          history.json     — per-iteration training record, with a normalised
-                              "train_score" key regardless of which method produced it
-          test_metrics.json— final test-set metrics (real primary metric + proxy)
-          topology.json    — final agent/role/edge structure, if this method has one
-          prompts.json     — final per-agent system prompts, if this method has one
+        Write one run's full record to results/<task>/<method>/run_<N>/. Every
+        filename is suffixed with "_job<job_id>" so that two `sbatch`
+        submissions writing into the same run_<N> folder never overwrite
+        each other's files:
+          run_config_job<id>.json   — what was run (model, task, method, seed, n_train/test, timestamp)
+          history_job<id>.json      — per-iteration training record, with a normalised
+                                       "train_score" key regardless of which method produced it
+          test_metrics_job<id>.json — final test-set metrics (real primary metric + proxy)
+          topology_job<id>.json     — final agent/role/edge structure, if this method has one
+          prompts_job<id>.json      — final per-agent system prompts, if this method has one
         """
         run_dir = os.path.join(self.output_dir, task_name, r.method, f"run_{r.rep + 1}")
         os.makedirs(run_dir, exist_ok=True)
+        suffix = f"_job{self.job_id}"
 
         config = {
             "task":         task_name,
             "method":       r.method,
             "run_number":   r.rep + 1,
+            "job_id":       self.job_id,
             "seed":         r.seed,
             "elapsed_s":    r.metadata.get("elapsed_s"),
             **run_meta,
         }
-        with open(os.path.join(run_dir, "run_config.json"), "w") as f:
+        with open(os.path.join(run_dir, f"run_config{suffix}.json"), "w") as f:
             json.dump(config, f, indent=2)
 
         history = []
@@ -440,7 +454,7 @@ class SWORDExperimentRunner:
                 "train_score", h.get("best_score", h.get("score", h.get("score_after")))
             )
             history.append(entry)
-        with open(os.path.join(run_dir, "history.json"), "w") as f:
+        with open(os.path.join(run_dir, f"history{suffix}.json"), "w") as f:
             json.dump(history, f, indent=2)
 
         test_metrics = {
@@ -450,52 +464,61 @@ class SWORDExperimentRunner:
             "test_score_proxy":        r.test_score,
             "test_scores_per_example": r.test_scores,
         }
-        with open(os.path.join(run_dir, "test_metrics.json"), "w") as f:
+        with open(os.path.join(run_dir, f"test_metrics{suffix}.json"), "w") as f:
             json.dump(test_metrics, f, indent=2)
 
         if "topology" in r.metadata:
-            with open(os.path.join(run_dir, "topology.json"), "w") as f:
+            with open(os.path.join(run_dir, f"topology{suffix}.json"), "w") as f:
                 json.dump(r.metadata["topology"], f, indent=2)
         if "prompts" in r.metadata:
-            with open(os.path.join(run_dir, "prompts.json"), "w") as f:
+            with open(os.path.join(run_dir, f"prompts{suffix}.json"), "w") as f:
                 json.dump(r.metadata["prompts"], f, indent=2)
 
     def _write_results_readme(self) -> None:
         """Document the output layout once, up front, in the output directory."""
         path = os.path.join(self.output_dir, "README.md")
-        content = """# SWORD results — output layout
+        content = f"""# SWORD results — output layout
+
+Every filename below is suffixed with "_job<job_id>" (the SLURM job ID this
+run was submitted under, or a timestamp when run outside SLURM) so that
+separate `sbatch` submissions writing into the same --output-dir never
+overwrite each other's files. The folder layout itself never changes.
 
 Each run (one method, one repeat) writes its own folder:
 
     <task>/<method>/run_<N>/
-        run_config.json    - what was run: task, method, run_number, seed
-                              (null if this method doesn't seed its randomness),
-                              model, n_train/n_test (requested vs. actual),
-                              iterations_requested, elapsed_s, timestamp
-        history.json        - one entry per optimisation iteration, with a
+        run_config_job<id>.json    - what was run: task, method, run_number,
+                              job_id, seed (null if this method doesn't seed
+                              its randomness), model, n_train/n_test
+                              (requested vs. actual), iterations_requested,
+                              elapsed_s, timestamp
+        history_job<id>.json       - one entry per optimisation iteration, with a
                               normalised "train_score" key alongside whatever
                               raw fields that method records
-        test_metrics.json   - final test-set evaluation: primary_metric_name,
+        test_metrics_job<id>.json  - final test-set evaluation: primary_metric_name,
                               test_primary_metric (the real MAE/RMSE/etc.),
                               secondary_metrics, and the proxy test score
-        topology.json        - final agent/role/edge structure (SWORD, SWORD-Staged,
+        topology_job<id>.json      - final agent/role/edge structure (SWORD, SWORD-Staged,
                               Topology-Only only — Prompt-Only has a fixed topology)
-        prompts.json          - final per-agent system prompts (SWORD, SWORD-Staged only)
+        prompts_job<id>.json       - final per-agent system prompts (SWORD, SWORD-Staged only)
 
 <task> is "agent_society" or "mask_adoption".
 <method> is "SWORD", "SWORD-Staged", "Prompt-Only", or "Topology-Only".
 run_<N> is 1-indexed (run_1, run_2, ... up to --n-repeats).
 
-Combined, cross-run files (written by save_results(), after all tasks complete):
-    results.json         - every run's full ExperimentResult, flat list
-    report.txt            - human-readable per-task/per-method summary
-    results_summary.csv   - one row per run, includes run_number/seed columns
-    stats_summary.txt     - mean ± std per method per task (paper-style ablation
+Combined, cross-run files (written by save_results(), after all tasks complete
+in this job — also suffixed with "_job<id>"):
+    results_job<id>.json         - every run's full ExperimentResult, flat list
+    report_job<id>.txt            - human-readable per-task/per-method summary
+    results_summary_job<id>.csv   - one row per run, includes run_number/seed columns
+    stats_summary_job<id>.txt     - mean ± std per method per task (paper-style ablation
                              table) plus paired t-test/Cohen's d of every method
                              vs SWORD — computed from the real per-run results,
                              not an approximation
-    <task>_results.png    - optimisation curves + final-metric bar chart
-    all_tasks_summary.png - cross-task comparison bar chart
+    <task>_results_job<id>.png    - optimisation curves + final-metric bar chart
+    all_tasks_summary_job<id>.png - cross-task comparison bar chart
+
+This job's ID: {self.job_id}
 """
         with open(path, "w") as f:
             f.write(content)
@@ -540,12 +563,14 @@ Combined, cross-run files (written by save_results(), after all tasks complete):
         return "\n".join(lines)
 
     def save_results(self, path: Optional[str] = None) -> None:
-        path = path or os.path.join(self.output_dir, "results.json")
+        suffix = f"_job{self.job_id}"
+        path = path or os.path.join(self.output_dir, f"results{suffix}.json")
         data = [self._to_dict(r) for r in self.results]
         with open(path, "w") as f:
             json.dump(data, f, indent=2)
 
-        with open(os.path.join(self.output_dir, "report.txt"), "w") as f:
+        report_path = os.path.join(self.output_dir, f"report{suffix}.txt")
+        with open(report_path, "w") as f:
             f.write(self.generate_report())
 
         all_dicts: Dict[str, List[Dict]] = {}
@@ -553,21 +578,23 @@ Combined, cross-run files (written by save_results(), after all tasks complete):
             all_dicts.setdefault(r.task, []).append(self._to_dict(r))
 
         try:
-            plot_all_tasks_summary(all_dicts, self.output_dir)
+            plot_all_tasks_summary(all_dicts, self.output_dir, filename_suffix=suffix)
         except Exception as exc:
             print(f"  [Summary plot skipped: {exc}]")
+        csv_path = os.path.join(self.output_dir, f"results_summary{suffix}.csv")
         try:
-            export_csv(all_dicts, os.path.join(self.output_dir, "results_summary.csv"))
+            export_csv(all_dicts, csv_path)
         except Exception as exc:
             print(f"  [CSV export skipped: {exc}]")
 
+        stats_path = os.path.join(self.output_dir, f"stats_summary{suffix}.txt")
         try:
             stats_text = print_stats_table(all_dicts)
-            with open(os.path.join(self.output_dir, "stats_summary.txt"), "w") as f:
+            with open(stats_path, "w") as f:
                 f.write(stats_text)
         except Exception as exc:
             print(f"  [Stats summary skipped: {exc}]")
 
         print(f"\nResults  → {path}")
-        print(f"Report   → {os.path.join(self.output_dir, 'report.txt')}")
-        print(f"Stats    → {os.path.join(self.output_dir, 'stats_summary.txt')}")
+        print(f"Report   → {report_path}")
+        print(f"Stats    → {stats_path}")

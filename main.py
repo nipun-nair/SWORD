@@ -62,6 +62,10 @@ def main():
                    help="SWORD optimisation iterations  (default: 5)")
     p.add_argument("--temperature",type=float, default=1.0,
                    help="LLM sampling temperature  (default: 1.0)")
+    p.add_argument("--job-id",     default=None,
+                   help="Namespaces every output filename as '..._job<id>' so "
+                        "concurrent runs writing to the same --output-dir never "
+                        "collide  (default: $SLURM_JOB_ID under sbatch, else a timestamp)")
     args = p.parse_args()
 
     # ── API key ───────────────────────────────────────────────────────────────
@@ -122,7 +126,8 @@ def main():
         sys.exit(1)
 
     # ── run all tasks in parallel, all methods within each task in parallel ──
-    runner = SWORDExperimentRunner(llm, output_dir=args.output_dir)
+    runner = SWORDExperimentRunner(llm, output_dir=args.output_dir, job_id=args.job_id)
+    print(f"  job-id      : {runner.job_id}")
     from concurrent.futures import ThreadPoolExecutor, as_completed as _ac
 
     with ThreadPoolExecutor(max_workers=len(tasks)) as pool:

@@ -3,11 +3,16 @@
 Dynamic statistical analysis for SWORD experiment results.
 
 Reads real per-run data from a results/ directory produced by main.py
-(results/<task>/<method>/run_<N>/{run_config.json,test_metrics.json}) and
-computes the same mean ± std ablation table and paired significance tests
+(results/<task>/<method>/run_<N>/{run_config_job<id>.json,test_metrics_job<id>.json})
+and computes the same mean ± std ablation table and paired significance tests
 (t, p, Cohen's d) as experiments/results_presenter.py's print_stats_table() —
 nothing here is hardcoded or approximated; every number comes from an
 actual run.
+
+Every filename is suffixed with "_job<id>" (see experiments/runner.py) so
+that separate `sbatch` submissions writing into the same --output-dir never
+collide. If a run_<N>/ folder was written to by more than one job (e.g. a
+rerun), the most recently written test_metrics_job*.json in that folder wins.
 
 Usage:
     python stat_test.py --results-dir ./results
@@ -44,10 +49,14 @@ def load_results_dir(results_dir: str, task_filter: str = None) -> Dict[str, Lis
                 continue
 
             for run_dir in sorted(glob.glob(os.path.join(method_dir, "run_*"))):
-                tm_path  = os.path.join(run_dir, "test_metrics.json")
-                cfg_path = os.path.join(run_dir, "run_config.json")
-                if not os.path.exists(tm_path):
+                tm_candidates = glob.glob(os.path.join(run_dir, "test_metrics_job*.json"))
+                if not tm_candidates:
                     continue
+                # If this run_<N>/ folder was written by more than one job
+                # (e.g. a rerun), take the most recently written one.
+                tm_path = max(tm_candidates, key=os.path.getmtime)
+                job_suffix = os.path.basename(tm_path)[len("test_metrics"):-len(".json")]
+                cfg_path = os.path.join(run_dir, f"run_config{job_suffix}.json")
 
                 with open(tm_path) as f:
                     tm = json.load(f)
